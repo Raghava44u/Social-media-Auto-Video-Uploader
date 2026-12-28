@@ -55,6 +55,18 @@ func NewApp() (*App, error) {
 	})
 	tr := whisper.New("", "base")
 	p := engine.NewPipeline(localDB, w, tr, nil, nil)
+
+	// Auto-detect bundled ffmpeg.exe / ffprobe.exe next to the executable (falls back to PATH if present)
+	if exePath, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exePath)
+		if _, err := os.Stat(filepath.Join(exeDir, "ffmpeg.exe")); err == nil {
+			p.FFmpegPath = filepath.Join(exeDir, "ffmpeg.exe")
+		}
+		if _, err := os.Stat(filepath.Join(exeDir, "ffprobe.exe")); err == nil {
+			p.FFprobePath = filepath.Join(exeDir, "ffprobe.exe")
+		}
+	}
+
 	a.watcher = w
 	a.pipeline = p
 	return a, nil

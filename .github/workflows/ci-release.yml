@@ -84,6 +84,16 @@ jobs:
           $env:GOOS="windows"
           $env:GOARCH="amd64"
           go build -ldflags="-s -w" -o build/bin/SocialMediaAutoVideoUploader.exe .
+      - name: Stage FFmpeg & FFprobe for Windows Installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path installer/bin
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile "$env:TEMP\ffmpeg.zip"
+          Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg-extract" -Force
+          $binDir = Get-ChildItem -Path "$env:TEMP\ffmpeg-extract" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Copy-Item "$binDir\ffmpeg.exe" installer/bin/ffmpeg.exe -Force
+          Copy-Item "$binDir\ffprobe.exe" installer/bin/ffprobe.exe -Force
+
       - name: Build NSIS Installer & Generate SHA256SUMS.txt
         shell: pwsh
         run: |
