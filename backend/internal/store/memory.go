@@ -57,7 +57,7 @@ func NewMemoryStore() *MemoryStore {
 			SizeBytes:      48234496,
 			SHA256Checksum: "pending-release-build",
 			CodeSigned:     false,
-			DownloadURL:    "/downloads/Social-Media-Auto-Video-Uploader-Setup-x64.exe",
+			DownloadURL:    "https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest/download/Social-Media-Auto-Video-Uploader-Setup-x64.exe",
 			Changelog:      "Initial v1.0.0 release with YouTube, YouTube Shorts, and Instagram Reels automation.",
 			ReleasedAt:     now,
 		},

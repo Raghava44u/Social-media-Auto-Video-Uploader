@@ -34,5 +34,5 @@ INSERT INTO system_settings (key, value) VALUES
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO application_releases (version, platform, filename, size_bytes, sha256_checksum, code_signed, download_url, changelog, is_latest) VALUES
-    ('1.0.0', 'windows-x64', 'Social-Media-Auto-Video-Uploader-Setup-x64.exe', 0, 'pending-release-build', FALSE, '/downloads/Social-Media-Auto-Video-Uploader-Setup-x64.exe', 'Initial v1.0.0 release with YouTube, YouTube Shorts, and Instagram Reels automation.', TRUE)
+    ('1.0.0', 'windows-x64', 'Social-Media-Auto-Video-Uploader-Setup-x64.exe', 0, 'pending-release-build', FALSE, 'https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest/download/Social-Media-Auto-Video-Uploader-Setup-x64.exe', 'Initial v1.0.0 release with YouTube, YouTube Shorts, and Instagram Reels automation.', TRUE)
 ON CONFLICT (version) DO NOTHING;

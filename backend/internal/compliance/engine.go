@@ -126,6 +126,7 @@ func Evaluate(in CheckInput) CheckResult {
 		flags = append(flags, "untrusted_prompt_injection_pattern")
 		yellowReasons = append(yellowReasons, "Video transcript contained instruction-like text; metadata held for customer review.")
 	}
+	NormalizeMetadataLimits(&in.Metadata)
 	if !ValidateMetadataLimits(in.Metadata) {
 		requiresReview = true
 		flags = append(flags, "metadata_limits_exceeded")
@@ -149,6 +150,25 @@ func Evaluate(in CheckInput) CheckResult {
 		Decision:    models.ComplianceGreen,
 		Flags:       []string{},
 		Explanation: "All configured channel protection and compliance checks passed.",
+	}
+}
+
+// NormalizeMetadataLimits safely trims generated metadata to platform limits so valid YouTube/Instagram channels are not blocked.
+func NormalizeMetadataLimits(m *models.GeneratedMetadata) {
+	if r := []rune(m.YouTube.Title); len(r) > MaxYouTubeTitleLen {
+		m.YouTube.Title = string(r[:MaxYouTubeTitleLen])
+	}
+	if r := []rune(m.YouTube.Description); len(r) > MaxYouTubeDescriptionLen {
+		m.YouTube.Description = string(r[:MaxYouTubeDescriptionLen])
+	}
+	if r := []rune(m.Instagram.Caption); len(r) > MaxInstagramCaptionLen {
+		m.Instagram.Caption = string(r[:MaxInstagramCaptionLen])
+	}
+	if len(m.YouTube.Hashtags) > MaxHashtags {
+		m.YouTube.Hashtags = m.YouTube.Hashtags[:MaxHashtags]
+	}
+	if len(m.Instagram.Hashtags) > MaxHashtags {
+		m.Instagram.Hashtags = m.Instagram.Hashtags[:MaxHashtags]
 	}
 }
 

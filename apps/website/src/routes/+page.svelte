@@ -17,7 +17,7 @@
     size_bytes: 0,
     sha256_checksum: 'pending-release-build',
     code_signed: false,
-    download_url: '/downloads/Social-Media-Auto-Video-Uploader-Setup-x64.exe',
+    download_url: 'https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest',
     changelog: 'Initial release with YouTube, YouTube Shorts, and Instagram Reels automation.'
   });
 
@@ -102,29 +102,31 @@
     </section>
 
     <section class="pricing">
-      <h2>Transparent Introductory Pricing</h2>
+      <h2>Plans (Payment Methods Currently Disabled — Free Early Access)</h2>
       <div class="grid-4">
         {#each plans as plan}
           <div class="card">
             <h3>{plan.name}</h3>
-            <div class="price">₹{(plan.price_paise / 100).toFixed(0)}{plan.billing_interval === 'monthly' ? '/mo' : ''}</div>
+            <div class="price">{plan.code === 'free_trial' ? '₹0' : 'Disabled'}</div>
             <p>{plan.unique_video_credits} unique videos</p>
             <p>{plan.max_accounts_per_platform} account(s) per platform</p>
-            <button class="cta" onclick={() => (activeTab = 'auth')}>Select {plan.name}</button>
+            <button class="cta" onclick={() => (activeTab = 'auth')}>Start Free Trial</button>
           </div>
         {/each}
       </div>
     </section>
   {:else if activeTab === 'download'}
     <section class="panel">
-      <h2>Download Windows Installer</h2>
+      <h2>Download Windows Installer (GitHub Releases Only)</h2>
       <p><strong>Latest Version:</strong> {release.version}</p>
       <p><strong>Supported OS:</strong> Windows 10 & Windows 11 (64-bit)</p>
       <p><strong>Installer:</strong> <code>{release.filename}</code></p>
       <p><strong>SHA-256 Checksum:</strong> <code>{release.sha256_checksum}</code></p>
       <p><strong>Code-Signing Status:</strong> {release.code_signed ? 'Signed' : 'Unsigned (verify SHA-256 before running)'}</p>
-      <p><strong>No developer tools required:</strong> Go, Node.js, Python, and Docker are not needed on your PC.</p>
-      <a class="cta" href={release.download_url}>Download Setup EXE</a>
+      <p><strong>Official Distribution:</strong> Downloads are served exclusively from our GitHub Releases page.</p>
+      <a class="cta" href="https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest" target="_blank" rel="noopener">
+        Download from GitHub Releases
+      </a>
     </section>
   {:else if activeTab === 'docs'}
     <section class="panel">

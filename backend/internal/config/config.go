@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bufio"
 	"os"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ type Config struct {
 	MetaAppSecret            string
 	MetaRedirectURI          string
 	RazorpayMode             string
+	PaymentsEnabled          bool
 	RazorpayKeyID            string
 	RazorpayKeySecret        string
 	RazorpayWebhookSecret    string
@@ -39,8 +41,10 @@ type Config struct {
 	SuperAdminBootstrapToken string
 }
 
-// Load reads configuration from environment variables with safe development defaults.
+// Load reads configuration from .env (if present) and environment variables with safe development defaults.
 func Load() *Config {
+	loadDotEnv(".env")
+	loadDotEnv("../.env")
 	originsRaw := getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174,http://localhost:5175")
 	var origins []string
 	for _, o := range strings.Split(originsRaw, ",") {
@@ -69,6 +73,7 @@ func Load() *Config {
 		MetaAppSecret:            getEnv("META_APP_SECRET", ""),
 		MetaRedirectURI:          getEnv("META_REDIRECT_URI", "http://localhost:8080/api/v1/oauth/instagram/callback"),
 		RazorpayMode:             getEnv("RAZORPAY_MODE", "test"),
+		PaymentsEnabled:          getEnv("PAYMENTS_ENABLED", "false") == "true",
 		RazorpayKeyID:            getEnv("RAZORPAY_KEY_ID", ""),
 		RazorpayKeySecret:        getEnv("RAZORPAY_KEY_SECRET", ""),
 		RazorpayWebhookSecret:    getEnv("RAZORPAY_WEBHOOK_SECRET", ""),
@@ -105,4 +110,28 @@ func getEnvInt64(key string, fallback int64) int64 {
 		}
 	}
 	return fallback
+}
+
+func loadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if k != "" && os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
 }

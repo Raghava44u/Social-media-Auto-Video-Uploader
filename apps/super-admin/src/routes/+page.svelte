@@ -103,7 +103,7 @@
       <p class="warn">Note: Pausing our application does not automatically cancel videos already scheduled natively on YouTube.</p>
       <div class="switches">
         {#each Object.entries(killSwitches) as [k, val]}
-          <button class:danger={val} onclick={() => toggleSwitch(k)}>
+          <button class={val ? 'danger' : ''} onclick={() => toggleSwitch(k)}>
             {k}: {val ? 'PAUSED (ACTIVE)' : 'RUNNING'}
           </button>
         {/each}

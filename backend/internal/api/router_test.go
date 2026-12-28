@@ -17,9 +17,10 @@ import (
 	"github.com/raghava44u/social-media-auto-video-uploader/integrations/youtube"
 )
 
-func newTestServer() http.Handler {
+func newTestServer(paymentsEnabled bool) http.Handler {
 	cfg := config.Load()
 	cfg.RazorpayMode = "test"
+	cfg.PaymentsEnabled = paymentsEnabled
 	cfg.SuperAdminBootstrapToken = "test-bootstrap-secret-123"
 	st := store.NewMemoryStore()
 	srv := &Server{
@@ -54,7 +55,7 @@ func doJSON(t *testing.T, h http.Handler, method, path, token string, body inter
 }
 
 func TestTenantIsolationAndFinancialFlow(t *testing.T) {
-	h := newTestServer()
+	h := newTestServer(true)
 
 	// 1. Register Tenant A and Tenant B
 	recA := doJSON(t, h, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
@@ -151,5 +152,23 @@ func TestTenantIsolationAndFinancialFlow(t *testing.T) {
 	}
 	if ov.ProfitSummary.AIExpensesPaise <= 0 {
 		t.Fatalf("expected recorded AI expenses > 0, got %d", ov.ProfitSummary.AIExpensesPaise)
+	}
+}
+
+func TestPaymentsDisabledByDefault(t *testing.T) {
+	h := newTestServer(false)
+	rec := doJSON(t, h, http.MethodPost, "/api/v1/auth/register", "", map[string]string{
+		"email": "nopay@example.com", "full_name": "No Pay", "password": "password123",
+	})
+	var reg struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &reg)
+
+	chk := doJSON(t, h, http.MethodPost, "/api/v1/billing/checkout", reg.AccessToken, map[string]string{
+		"plan_code": "starter",
+	})
+	if chk.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when payments disabled, got %d", chk.Code)
 	}
 }

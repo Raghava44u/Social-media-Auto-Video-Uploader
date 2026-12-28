@@ -14,6 +14,22 @@
   let search = $state('');
   let sseStatus = $state<'disconnected' | 'live'>('disconnected');
   let es: EventSource | null = null;
+  let pendingOAuth = $state<{ platform: 'youtube' | 'instagram'; permissions: string[]; auth_url: string; configured: boolean } | null>(null);
+
+  async function requestOAuthConsent(platform: 'youtube' | 'instagram') {
+    const res = await fetch(`${apiBase}/oauth/${platform}/start`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      pendingOAuth = {
+        platform,
+        permissions: data.requested_permissions ?? [],
+        auth_url: data.auth_url,
+        configured: data.configured
+      };
+    }
+  }
 
   async function login(e: SubmitEvent) {
     e.preventDefault();
@@ -104,6 +120,35 @@
         <div class="card"><span>Remaining Credits</span><strong>{stats.remaining_credits}</strong></div>
       </section>
     {/if}
+
+    <section class="panel">
+      <h3>Connected Social Accounts (Official OAuth with Permission Confirmation)</h3>
+      <div class="meta">
+        <button onclick={() => requestOAuthConsent('youtube')}>Connect YouTube Channel</button>
+        <button onclick={() => requestOAuthConsent('instagram')}>Connect Instagram (Business/Creator)</button>
+        <a class="pill" href="https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest" target="_blank" rel="noopener">
+          Download Windows App (GitHub Releases)
+        </a>
+      </div>
+      {#if pendingOAuth}
+        <div class="consent-box">
+          <h4>Confirm {pendingOAuth.platform.toUpperCase()} Permissions</h4>
+          <ul>
+            {#each pendingOAuth.permissions as perm}
+              <li>{perm}</li>
+            {/each}
+          </ul>
+          <div class="meta">
+            {#if pendingOAuth.configured}
+              <a class="pill" href={pendingOAuth.auth_url} target="_blank" rel="noopener">Confirm & Authorize on {pendingOAuth.platform}</a>
+            {:else}
+              <span class="muted">OAuth client credentials not configured on backend yet.</span>
+            {/if}
+            <button onclick={() => (pendingOAuth = null)}>Cancel</button>
+          </div>
+        </div>
+      {/if}
+    </section>
 
     <section class="panel">
       <h3>Connected Windows Devices</h3>

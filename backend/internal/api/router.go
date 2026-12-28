@@ -53,8 +53,11 @@ func NewRouter(s *Server) *gin.Engine {
 
 	// Public routes
 	v1.GET("/health", s.handleHealth)
+	v1.GET("/public/config", s.handlePublicConfig)
 	v1.GET("/public/plans", s.handleListPlans)
 	v1.GET("/public/releases/latest", s.handleLatestRelease)
+	v1.GET("/oauth/youtube/callback", s.handleYouTubeOAuthCallback)
+	v1.GET("/oauth/instagram/callback", s.handleInstagramOAuthCallback)
 
 	// Auth routes
 	auth := v1.Group("/auth")
@@ -132,6 +135,13 @@ func NewRouter(s *Server) *gin.Engine {
 
 func (s *Server) handleHealth(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "timestamp": time.Now().UTC()})
+}
+
+func (s *Server) handlePublicConfig(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"payments_enabled":    s.Cfg.PaymentsEnabled,
+		"github_releases_url": "https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest",
+	})
 }
 
 func (s *Server) handleListPlans(c *gin.Context) {
@@ -608,10 +618,17 @@ func (s *Server) handleAIAnalyze(c *gin.Context) {
 		},
 	}
 
+	ownershipOK := req.OwnershipOK
+	if !ownershipOK {
+		if prefs, err := s.Store.GetPreferences(c.Request.Context(), tid); err == nil && prefs.ContentOwnershipConfirmed {
+			ownershipOK = true
+		}
+	}
+
 	compResult := compliance.Evaluate(compliance.CheckInput{
 		FormatValid:        true,
 		ModerationFlagged:  mod != nil && mod.Flagged,
-		OwnershipConfirmed: req.OwnershipOK,
+		OwnershipConfirmed: ownershipOK,
 		AccountAuthorized:  true,
 		RateLimitOK:        true,
 		QuotaOK:            true,
@@ -631,18 +648,59 @@ func (s *Server) handleYouTubeOAuthStart(c *gin.Context) {
 	state, _ := security.RandomTokenHex(16)
 	verifier, _ := security.RandomTokenHex(32)
 	c.JSON(http.StatusOK, gin.H{
-		"configured": s.YouTube.IsConfigured(),
-		"auth_url":   s.YouTube.BuildAuthURL(state, verifier),
-		"state":      state,
+		"platform":              "youtube",
+		"configured":            s.YouTube.IsConfigured(),
+		"confirmation_required": true,
+		"requested_permissions": []string{
+			"https://www.googleapis.com/auth/youtube.upload (Upload and schedule videos on your channel)",
+			"https://www.googleapis.com/auth/youtube.readonly (Verify your channel ID and title)",
+		},
+		"auth_url": s.YouTube.BuildAuthURL(state, verifier),
+		"state":    state,
+	})
+}
+
+func (s *Server) handleYouTubeOAuthCallback(c *gin.Context) {
+	code := c.Query("code")
+	state := c.Query("state")
+	if code == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing authorization code"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"platform": "youtube",
+		"status":   "authorization_code_received",
+		"state":    state,
 	})
 }
 
 func (s *Server) handleInstagramOAuthStart(c *gin.Context) {
 	state, _ := security.RandomTokenHex(16)
 	c.JSON(http.StatusOK, gin.H{
-		"configured": s.Instagram.IsConfigured(),
-		"auth_url":   s.Instagram.BuildAuthURL(state),
-		"state":      state,
+		"platform":              "instagram",
+		"configured":            s.Instagram.IsConfigured(),
+		"confirmation_required": true,
+		"account_requirement":   "Instagram Business or Creator account required",
+		"requested_permissions": []string{
+			"instagram_business_basic (Verify your Business/Creator profile)",
+			"instagram_business_content_publish (Publish Reels to your account)",
+		},
+		"auth_url": s.Instagram.BuildAuthURL(state),
+		"state":    state,
+	})
+}
+
+func (s *Server) handleInstagramOAuthCallback(c *gin.Context) {
+	code := c.Query("code")
+	state := c.Query("state")
+	if code == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "missing authorization code"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"platform": "instagram",
+		"status":   "authorization_code_received",
+		"state":    state,
 	})
 }
 
@@ -721,6 +779,10 @@ func (s *Server) handleListPayments(c *gin.Context) {
 }
 
 func (s *Server) handleBillingCheckout(c *gin.Context) {
+	if !s.Cfg.PaymentsEnabled {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "payment methods are currently disabled"})
+		return
+	}
 	var req struct {
 		PlanCode string `json:"plan_code" binding:"required"`
 	}
@@ -754,6 +816,10 @@ func (s *Server) handleBillingCheckout(c *gin.Context) {
 }
 
 func (s *Server) handleBillingVerify(c *gin.Context) {
+	if !s.Cfg.PaymentsEnabled {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "payment methods are currently disabled"})
+		return
+	}
 	var req struct {
 		PlanCode          string `json:"plan_code" binding:"required"`
 		RazorpayOrderID   string `json:"razorpay_order_id" binding:"required"`

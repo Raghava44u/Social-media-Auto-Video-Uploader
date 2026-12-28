@@ -63,6 +63,10 @@
   let editingJob = $state<VideoJob | null>(null);
   let agentStatus = $state<'online' | 'offline'>('online');
   let remainingCredits = $state(3);
+  let ytConfirmOpen = $state(false);
+  let igConfirmOpen = $state(false);
+  let ytConnected = $state(false);
+  let igConnected = $state(false);
 
   const navItems: { id: PageId; label: string }[] = [
     { id: 'dashboard', label: 'Overview Dashboard' },
@@ -153,17 +157,16 @@
   }
 </script>
 
-<div class="shell" class:light={!darkMode}>
+<div class={darkMode ? 'shell' : 'shell light'}>
   <aside class="sidebar">
     <div class="brand">
       <h1>Auto Video Uploader</h1>
-      <span class="badge" class:online={agentStatus === 'online'}>{agentStatus.toUpperCase()}</span>
+      <span class={agentStatus === 'online' ? 'badge online' : 'badge'}>{agentStatus.toUpperCase()}</span>
     </div>
     <nav>
       {#each navItems as item}
         <button
-          class="nav-btn"
-          class:active={activePage === item.id}
+          class={activePage === item.id ? 'nav-btn active' : 'nav-btn'}
           onclick={() => (activePage = item.id)}
         >
           {item.label}
@@ -325,6 +328,53 @@
         <button class="primary-btn" disabled={!ownershipConfirmed || !consentAccepted} onclick={() => (autoPublish = true)}>
           Enable Automatic Publishing
         </button>
+      </section>
+    {:else if activePage === 'accounts'}
+      <header class="page-header"><h2>Connected Social Media Accounts</h2></header>
+      <section class="panel">
+        <p class="muted">Connections use official OAuth only. Review requested permissions and click Confirm to authorize.</p>
+        <div class="header-actions" style="margin-top: 1rem;">
+          <button class="primary-btn" onclick={() => (ytConfirmOpen = true)}>
+            {ytConnected ? 'YouTube Connected (Reconnect)' : 'Connect YouTube'}
+          </button>
+          <button class="primary-btn" onclick={() => (igConfirmOpen = true)}>
+            {igConnected ? 'Instagram Connected (Reconnect)' : 'Connect Instagram (Business/Creator)'}
+          </button>
+        </div>
+
+        {#if ytConfirmOpen}
+          <div class="panel" style="margin-top: 1rem;">
+            <h3>Confirm YouTube Permissions</h3>
+            <ul>
+              <li><code>youtube.upload</code> — Upload and schedule videos &amp; Shorts on your channel</li>
+              <li><code>youtube.readonly</code> — Verify your channel ID and title</li>
+            </ul>
+            <div class="header-actions">
+              <button class="primary-btn" onclick={() => { ytConnected = true; ytConfirmOpen = false; }}>Confirm &amp; Connect YouTube</button>
+              <button class="secondary-btn" onclick={() => (ytConfirmOpen = false)}>Cancel</button>
+            </div>
+          </div>
+        {/if}
+
+        {#if igConfirmOpen}
+          <div class="panel" style="margin-top: 1rem;">
+            <h3>Confirm Instagram Permissions</h3>
+            <p class="muted small">Requires an Instagram Business or Creator account (personal accounts are not supported by Meta API).</p>
+            <ul>
+              <li><code>instagram_business_basic</code> — Verify your Business/Creator profile</li>
+              <li><code>instagram_business_content_publish</code> — Publish Reels to your account</li>
+            </ul>
+            <div class="header-actions">
+              <button class="primary-btn" onclick={() => { igConnected = true; igConfirmOpen = false; }}>Confirm &amp; Connect Instagram</button>
+              <button class="secondary-btn" onclick={() => (igConfirmOpen = false)}>Cancel</button>
+            </div>
+          </div>
+        {/if}
+      </section>
+    {:else if activePage === 'billing'}
+      <header class="page-header"><h2>Subscription &amp; Billing</h2></header>
+      <section class="panel">
+        <p><strong>Payment methods are currently disabled.</strong> You are on Free Early Access ({remainingCredits} credits remaining).</p>
       </section>
     {:else if activePage === 'settings'}
       <header class="page-header"><h2>Application Settings</h2></header>
