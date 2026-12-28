@@ -200,15 +200,21 @@ func BuildStatusFilename(currentFilename, statusSuffix string) string {
 	return filepath.Join(dir, newBase)
 }
 
-// HasTerminalStatusSuffix reports whether the filename already carries a terminal/processed suffix.
-func HasTerminalStatusSuffix(filename string) bool {
+// HasStatusSuffix reports whether the filename already carries any app-managed status suffix
+// (including collision-guarded variants like _review_1766934469).
+func HasStatusSuffix(filename string) bool {
 	base := filepath.Base(filename)
 	ext := filepath.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
-	for _, suf := range []string{"_uploaded", "_scheduled", "_duplicate"} {
-		if strings.HasSuffix(stem, suf) {
+	for _, suf := range knownStatusSuffixes {
+		if strings.HasSuffix(stem, suf) || strings.Contains(stem, suf+"_") {
 			return true
 		}
 	}
 	return false
+}
+
+// HasTerminalStatusSuffix reports whether the filename already carries a terminal/processed suffix.
+func HasTerminalStatusSuffix(filename string) bool {
+	return HasStatusSuffix(filename)
 }

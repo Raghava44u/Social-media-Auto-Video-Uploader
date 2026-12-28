@@ -1,10 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/raghava44u/social-media-auto-video-uploader/shared/models"
@@ -18,13 +23,14 @@ import (
 
 // App exposes Wails-bound methods to the Svelte desktop frontend.
 type App struct {
-	ctx        context.Context
-	appDataDir string
-	localDB    *db.LocalDB
-	watcher    *watcher.Watcher
-	pipeline   *engine.Pipeline
-	autoStart  bool
-	minimized  bool
+	ctx         context.Context
+	appDataDir  string
+	localDB     *db.LocalDB
+	watcher     *watcher.Watcher
+	pipeline    *engine.Pipeline
+	autoStart   bool
+	minimized   bool
+	openBrowser func(url string)
 }
 
 // NewApp initializes the Windows desktop application controller.
@@ -108,6 +114,101 @@ func (a *App) SetWindowsAutoStart(enabled bool) error {
 // SaveAuthToken stores the backend session token using Windows DPAPI.
 func (a *App) SaveAuthToken(token string) error {
 	return credentials.SaveSecret(a.appDataDir, "session_token", token)
+}
+
+// GetSavedState returns persisted backend URL, auth status, and monitored folder for the desktop UI.
+func (a *App) GetSavedState() map[string]interface{} {
+	backendURL, _ := a.localDB.GetSetting("backend_url")
+	if backendURL == "" {
+		backendURL = "http://localhost:8080"
+	}
+	folder, _ := a.localDB.GetSetting("monitored_folder_primary")
+	tok, _ := credentials.LoadSecret(a.appDataDir, "session_token")
+	return map[string]interface{}{
+		"backend_url":      backendURL,
+		"signed_in":        tok != "",
+		"monitored_folder": folder,
+	}
+}
+
+// SignIn authenticates with the centralized Go backend and stores the JWT via Windows DPAPI.
+func (a *App) SignIn(backendURL, email, password string) (string, error) {
+	return a.authRequest(backendURL, "/api/v1/auth/login", map[string]string{
+		"email": email, "password": password,
+	})
+}
+
+// RegisterAccount registers a new customer on the centralized Go backend and stores the JWT via DPAPI.
+func (a *App) RegisterAccount(backendURL, fullName, email, password string) (string, error) {
+	return a.authRequest(backendURL, "/api/v1/auth/register", map[string]string{
+		"full_name": fullName, "email": email, "password": password,
+	})
+}
+
+func (a *App) authRequest(backendURL, path string, payload map[string]string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(backendURL), "/")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	_ = a.localDB.SetSetting("backend_url", base)
+
+	raw, _ := json.Marshal(payload)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Post(base+path, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return "", fmt.Errorf("cannot reach backend at %s: %w", base, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var parsed map[string]interface{}
+	_ = json.Unmarshal(body, &parsed)
+	if resp.StatusCode >= 400 {
+		if msg, ok := parsed["error"].(string); ok {
+			return "", fmt.Errorf("%s", msg)
+		}
+		return "", fmt.Errorf("authentication failed (status %d)", resp.StatusCode)
+	}
+	tok, _ := parsed["access_token"].(string)
+	if tok == "" {
+		return "", fmt.Errorf("missing access_token in response")
+	}
+	if err := a.SaveAuthToken(tok); err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// ConnectPlatformOAuth fetches the official OAuth URL with requested permissions and opens the browser.
+func (a *App) ConnectPlatformOAuth(platform string) (map[string]interface{}, error) {
+	tok, err := credentials.LoadSecret(a.appDataDir, "session_token")
+	if err != nil || tok == "" {
+		return nil, fmt.Errorf("please sign in on the Account / Sign In page first before connecting %s", platform)
+	}
+	base, _ := a.localDB.GetSetting("backend_url")
+	if base == "" {
+		base = "http://localhost:8080"
+	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/oauth/"+platform+"/start", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach backend at %s: %w", base, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var parsed map[string]interface{}
+	_ = json.Unmarshal(body, &parsed)
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("%v", parsed["error"])
+	}
+	if configured, _ := parsed["configured"].(bool); configured {
+		if authURL, _ := parsed["auth_url"].(string); authURL != "" && a.openBrowser != nil {
+			a.openBrowser(authURL)
+		}
+	}
+	return parsed, nil
 }
 
 // ListLocalJobs returns all persisted local video jobs for the real-time dashboard.

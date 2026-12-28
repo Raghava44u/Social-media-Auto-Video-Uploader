@@ -177,7 +177,7 @@ func (w *Watcher) handleCandidate(ctx context.Context, path string) {
 	if !supportedExtensions[ext] {
 		return
 	}
-	if scheduling.HasTerminalStatusSuffix(filepath.Base(clean)) {
+	if scheduling.HasStatusSuffix(filepath.Base(clean)) {
 		return
 	}
 

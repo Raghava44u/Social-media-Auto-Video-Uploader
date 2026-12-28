@@ -67,6 +67,14 @@
   let igConfirmOpen = $state(false);
   let ytConnected = $state(false);
   let igConnected = $state(false);
+  let signedIn = $state(false);
+  let backendURL = $state('http://localhost:8080');
+  let authEmail = $state('');
+  let authPassword = $state('');
+  let authFullName = $state('');
+  let authMode = $state<'login' | 'register'>('login');
+  let authMessage = $state('');
+  let oauthMessage = $state('');
 
   const navItems: { id: PageId; label: string }[] = [
     { id: 'dashboard', label: 'Overview Dashboard' },
@@ -112,7 +120,28 @@
   );
 
   async function refreshFromWails() {
-    const w = window as unknown as { go?: { main?: { App?: { ListLocalJobs?: () => Promise<VideoJob[]> } } } };
+    const w = window as unknown as {
+      go?: {
+        main?: {
+          App?: {
+            ListLocalJobs?: () => Promise<VideoJob[]>;
+            GetSavedState?: () => Promise<{ backend_url?: string; signed_in?: boolean; monitored_folder?: string }>;
+          };
+        };
+      };
+    };
+    if (w.go?.main?.App?.GetSavedState) {
+      try {
+        const st = await w.go.main.App.GetSavedState();
+        if (st?.backend_url) backendURL = st.backend_url;
+        signedIn = Boolean(st?.signed_in);
+        if (st?.monitored_folder && !monitoredFolders.includes(st.monitored_folder)) {
+          monitoredFolders = [st.monitored_folder];
+        }
+      } catch {
+        // ignore
+      }
+    }
     if (w.go?.main?.App?.ListLocalJobs) {
       try {
         const res = await w.go.main.App.ListLocalJobs();
@@ -120,6 +149,61 @@
       } catch {
         // Keep current list on transient IPC error
       }
+    }
+  }
+
+  async function submitAuth(e: SubmitEvent) {
+    e.preventDefault();
+    authMessage = '';
+    const w = window as unknown as {
+      go?: {
+        main?: {
+          App?: {
+            SignIn?: (u: string, em: string, pw: string) => Promise<string>;
+            RegisterAccount?: (u: string, fn: string, em: string, pw: string) => Promise<string>;
+          };
+        };
+      };
+    };
+    try {
+      if (authMode === 'login' && w.go?.main?.App?.SignIn) {
+        await w.go.main.App.SignIn(backendURL, authEmail, authPassword);
+      } else if (authMode === 'register' && w.go?.main?.App?.RegisterAccount) {
+        await w.go.main.App.RegisterAccount(backendURL, authFullName, authEmail, authPassword);
+      }
+      signedIn = true;
+      authMessage = 'Signed in! Now go to Connected Accounts to connect YouTube or Instagram.';
+    } catch (err) {
+      authMessage = `Error: ${err}`;
+    }
+  }
+
+  async function confirmOAuth(platform: 'youtube' | 'instagram') {
+    oauthMessage = '';
+    const w = window as unknown as {
+      go?: {
+        main?: {
+          App?: {
+            ConnectPlatformOAuth?: (p: string) => Promise<{ configured?: boolean; auth_url?: string }>;
+          };
+        };
+      };
+    };
+    if (!w.go?.main?.App?.ConnectPlatformOAuth) return;
+    try {
+      const res = await w.go.main.App.ConnectPlatformOAuth(platform);
+      if (res?.configured) {
+        oauthMessage = `Opened ${platform.toUpperCase()} OAuth login in your browser. Complete login there.`;
+        if (platform === 'youtube') ytConnected = true;
+        if (platform === 'instagram') igConnected = true;
+      } else {
+        oauthMessage = `${platform.toUpperCase()} OAuth credentials (GOOGLE_CLIENT_ID / META_APP_ID) are not configured on the backend yet.`;
+      }
+    } catch (err) {
+      oauthMessage = `${err}`;
+    } finally {
+      ytConfirmOpen = false;
+      igConfirmOpen = false;
     }
   }
 
@@ -197,6 +281,16 @@
           <span class="pill">{timezone} @ {publishTime}</span>
         </div>
       </header>
+
+      {#if !signedIn || (!ytConnected && !igConnected)}
+        <section class="panel" style="margin-bottom: 1rem; border-color: #f59e0b;">
+          <strong>Action Required:</strong>
+          {#if !signedIn}
+            Please <button class="mini-btn" onclick={() => (activePage = 'login')}>Sign In / Register</button> first, then
+          {/if}
+          connect your <button class="mini-btn" onclick={() => (activePage = 'accounts')}>YouTube / Instagram Account</button> so videos can be uploaded.
+        </section>
+      {/if}
 
       <section class="stats-grid">
         <div class="stat-card"><span>In Monitored Folders</span><strong>{stats.total}</strong></div>
@@ -350,7 +444,7 @@
               <li><code>youtube.readonly</code> — Verify your channel ID and title</li>
             </ul>
             <div class="header-actions">
-              <button class="primary-btn" onclick={() => { ytConnected = true; ytConfirmOpen = false; }}>Confirm &amp; Connect YouTube</button>
+              <button class="primary-btn" onclick={() => confirmOAuth('youtube')}>Confirm &amp; Connect YouTube</button>
               <button class="secondary-btn" onclick={() => (ytConfirmOpen = false)}>Cancel</button>
             </div>
           </div>
@@ -365,11 +459,33 @@
               <li><code>instagram_business_content_publish</code> — Publish Reels to your account</li>
             </ul>
             <div class="header-actions">
-              <button class="primary-btn" onclick={() => { igConnected = true; igConfirmOpen = false; }}>Confirm &amp; Connect Instagram</button>
+              <button class="primary-btn" onclick={() => confirmOAuth('instagram')}>Confirm &amp; Connect Instagram</button>
               <button class="secondary-btn" onclick={() => (igConfirmOpen = false)}>Cancel</button>
             </div>
           </div>
         {/if}
+
+        {#if oauthMessage}
+          <p style="margin-top: 1rem;">{oauthMessage}</p>
+        {/if}
+      </section>
+    {:else if activePage === 'login'}
+      <header class="page-header"><h2>Account / Sign In</h2></header>
+      <section class="panel settings-form">
+        <div class="header-actions">
+          <button class={authMode === 'login' ? 'primary-btn' : 'secondary-btn'} onclick={() => (authMode = 'login')}>Sign In</button>
+          <button class={authMode === 'register' ? 'primary-btn' : 'secondary-btn'} onclick={() => (authMode = 'register')}>Register</button>
+        </div>
+        <form class="settings-form" onsubmit={submitAuth}>
+          <label>Backend Server URL <input type="url" required bind:value={backendURL} /></label>
+          {#if authMode === 'register'}
+            <label>Full Name <input type="text" required bind:value={authFullName} /></label>
+          {/if}
+          <label>Email <input type="email" required bind:value={authEmail} /></label>
+          <label>Password (min 8 chars) <input type="password" required minlength="8" bind:value={authPassword} /></label>
+          <button class="primary-btn" type="submit">{authMode === 'login' ? 'Sign In' : 'Create Account'}</button>
+        </form>
+        {#if authMessage}<p>{authMessage}</p>{/if}
       </section>
     {:else if activePage === 'billing'}
       <header class="page-header"><h2>Subscription &amp; Billing</h2></header>

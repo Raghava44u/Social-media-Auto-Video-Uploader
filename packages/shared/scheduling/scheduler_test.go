@@ -90,4 +90,12 @@ func TestBuildStatusFilename(t *testing.T) {
 	if got := BuildStatusFilename("28_12_26_youtube_uploaded.mp4", "_uploaded"); got != "28_12_26_uploaded.mp4" {
 		t.Fatalf("got %s", got)
 	}
+	for _, ignored := range []string{"28_12_26_review.mp4", "28_12_26_review_1766934469.mp4", "28_12_26_failed.mp4", "28_12_26_uploaded.mp4"} {
+		if !HasStatusSuffix(ignored) {
+			t.Fatalf("expected HasStatusSuffix(%q) = true", ignored)
+		}
+	}
+	if HasStatusSuffix("28_12_26.mp4") {
+		t.Fatalf("expected HasStatusSuffix(28_12_26.mp4) = false")
+	}
 }

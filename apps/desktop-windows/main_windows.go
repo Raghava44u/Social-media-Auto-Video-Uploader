@@ -29,6 +29,11 @@ func main() {
 			runtime.EventsEmit(app.ctx, eventName, data)
 		}
 	}
+	app.openBrowser = func(url string) {
+		if app.ctx != nil {
+			runtime.BrowserOpenURL(app.ctx, url)
+		}
+	}
 
 	err = wails.Run(&options.App{
 		Title:  "Social Media Auto Video Uploader",
