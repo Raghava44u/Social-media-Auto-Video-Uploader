@@ -1,0 +1,52 @@
+# Environment
+.env
+.env.*
+!.env.example
+
+# Binaries and build outputs
+bin/
+dist/
+build/
+*.exe
+*.dll
+*.so
+*.dylib
+apps/desktop-windows/build/bin/
+apps/website/.svelte-kit/
+apps/website/build/
+apps/customer-portal/.svelte-kit/
+apps/customer-portal/build/
+apps/super-admin/.svelte-kit/
+apps/super-admin/build/
+apps/desktop-windows/frontend/dist/
+
+# Dependencies
+node_modules/
+
+# Local databases and runtime data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+logs/
+tmp/
+*.log
+
+# Secrets, keys, certificates
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+secrets/
+credentials.json
+token.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: autouploader-postgres
+    environment:
+      POSTGRES_USER: autouploader
+      POSTGRES_PASSWORD: change_me_in_production
+      POSTGRES_DB: autouploader
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autouploader -d autouploader"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend-api:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile.backend
+    container_name: autouploader-api
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://autouploader:change_me_in_production@postgres:5432/autouploader?sslmode=disable
+      API_PORT: 8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backend-worker:
+    build:
+      context: .
+      dockerfile: deployments/Dockerfile.worker
+    container_name: autouploader-worker
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://autouploader:change_me_in_production@postgres:5432/autouploader?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  website:
+    build:
+      context: ./apps/website
+      dockerfile: ../../deployments/Dockerfile.sveltekit
+    container_name: autouploader-website
+    ports:
+      - "5173:3000"
+    environment:
+      PUBLIC_API_URL: http://localhost:8080
+    restart: unless-stopped
+
+  customer-portal:
+    build:
+      context: ./apps/customer-portal
+      dockerfile: ../../deployments/Dockerfile.sveltekit
+    container_name: autouploader-portal
+    ports:
+      - "5174:3000"
+    environment:
+      PUBLIC_API_URL: http://localhost:8080
+    restart: unless-stopped
+
+  super-admin:
+    build:
+      context: ./apps/super-admin
+      dockerfile: ../../deployments/Dockerfile.sveltekit
+    container_name: autouploader-admin
+    ports:
+      - "5175:3000"
+    environment:
+      PUBLIC_API_URL: http://localhost:8080
+    restart: unless-stopped
+
+volumes:
+  pgdata:

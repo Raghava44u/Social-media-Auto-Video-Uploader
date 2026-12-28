@@ -1,0 +1,233 @@
+openapi: 3.1.0
+info:
+  title: Social Media Auto Video Uploader API
+  version: 1.0.0
+  description: Multi-tenant SaaS backend API for automated AI video analysis, compliance checking, and scheduled publishing to YouTube and Instagram.
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Local development server
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+paths:
+  /health:
+    get:
+      summary: Health check
+      security: []
+      responses:
+        "200":
+          description: Service healthy
+  /public/plans:
+    get:
+      summary: List active subscription plans
+      security: []
+      responses:
+        "200":
+          description: List of plans with INR pricing in paise
+  /public/releases/latest:
+    get:
+      summary: Get latest Windows installer release metadata
+      security: []
+      responses:
+        "200":
+          description: Release metadata including SHA-256 checksum
+  /auth/register:
+    post:
+      summary: Register a new customer and tenant
+      security: []
+      responses:
+        "201":
+          description: Registered successfully
+  /auth/login:
+    post:
+      summary: Authenticate user and issue access/refresh tokens
+      security: []
+      responses:
+        "200":
+          description: Authenticated
+  /auth/refresh:
+    post:
+      summary: Rotate refresh token and issue new access token
+      security: []
+      responses:
+        "200":
+          description: Tokens refreshed
+  /auth/logout:
+    post:
+      summary: Revoke current session
+      responses:
+        "200":
+          description: Logged out
+  /auth/mfa/setup:
+    post:
+      summary: Initialize TOTP MFA setup for Super Admin
+      responses:
+        "200":
+          description: MFA secret & provisioning URI
+  /auth/mfa/verify:
+    post:
+      summary: Verify TOTP MFA code
+      responses:
+        "200":
+          description: MFA verified
+  /tenant/overview:
+    get:
+      summary: Real-time customer dashboard overview
+      responses:
+        "200":
+          description: Tenant dashboard statistics and status
+  /tenant/preferences:
+    get:
+      summary: Get tenant publishing preferences
+      responses:
+        "200":
+          description: Publishing preferences
+    put:
+      summary: Update tenant publishing preferences
+      responses:
+        "200":
+          description: Updated preferences
+  /devices/register:
+    post:
+      summary: Register or heartbeat a Windows desktop agent
+      responses:
+        "200":
+          description: Device registered
+  /devices:
+    get:
+      summary: List tenant devices and connectivity status
+      responses:
+        "200":
+          description: Devices list
+  /videos/sync:
+    post:
+      summary: Synchronize detected local video assets and jobs from Windows agent
+      responses:
+        "200":
+          description: Synced
+  /videos:
+    get:
+      summary: List tenant videos with filtering, search, and pagination
+      responses:
+        "200":
+          description: Paginated video jobs
+  /videos/{jobId}/metadata:
+    patch:
+      summary: Update generated metadata before publishing
+      responses:
+        "200":
+          description: Metadata updated
+  /videos/{jobId}/reschedule:
+    post:
+      summary: Reschedule an eligible video job
+      responses:
+        "200":
+          description: Rescheduled
+  /videos/{jobId}/approve:
+    post:
+      summary: Approve a YELLOW review-required video job
+      responses:
+        "200":
+          description: Approved
+  /videos/{jobId}/cancel:
+    post:
+      summary: Cancel a pending video job
+      responses:
+        "200":
+          description: Cancelled
+  /videos/{jobId}/retry:
+    post:
+      summary: Retry an eligible failed operation safely
+      responses:
+        "200":
+          description: Retried
+  /ai/analyze:
+    post:
+      summary: Analyze transcript and sampled frames to generate metadata & compliance decision
+      responses:
+        "200":
+          description: Structured metadata and compliance result
+  /duplicate/check:
+    post:
+      summary: Check 5-layer duplicate status before AI or publishing
+      responses:
+        "200":
+          description: Duplicate check result
+  /oauth/youtube/start:
+    get:
+      summary: Start Google OAuth PKCE flow
+      responses:
+        "200":
+          description: Authorization URL
+  /oauth/instagram/start:
+    get:
+      summary: Start Meta Instagram OAuth flow
+      responses:
+        "200":
+          description: Authorization URL
+  /accounts:
+    get:
+      summary: List connected YouTube and Instagram accounts
+      responses:
+        "200":
+          description: Connected accounts
+  /billing/checkout:
+    post:
+      summary: Create Razorpay checkout order/subscription
+      responses:
+        "200":
+          description: Razorpay checkout details
+  /billing/verify:
+    post:
+      summary: Verify Razorpay payment signature and activate entitlements
+      responses:
+        "200":
+          description: Payment verified
+  /webhooks/razorpay:
+    post:
+      summary: Idempotent Razorpay webhook receiver
+      security: []
+      responses:
+        "200":
+          description: Processed
+  /events/stream:
+    get:
+      summary: Server-Sent Events (SSE) stream for real-time customer dashboard updates
+      responses:
+        "200":
+          description: Event stream
+  /admin/overview:
+    get:
+      summary: Super Admin dashboard overview, revenue, expenses, and ₹10,000 profit target
+      responses:
+        "200":
+          description: Admin overview
+  /admin/tenants:
+    get:
+      summary: List and filter all tenants
+      responses:
+        "200":
+          description: Tenants list
+  /admin/tenants/{tenantId}/suspend:
+    post:
+      summary: Suspend a tenant with audit log
+      responses:
+        "200":
+          description: Suspended
+  /admin/expenses:
+    post:
+      summary: Record manual operating expense
+      responses:
+        "201":
+          description: Expense recorded
+  /admin/kill-switches:
+    put:
+      summary: Toggle global, YouTube, Instagram, or AI kill switches
+      responses:
+        "200":
+          description: Updated
