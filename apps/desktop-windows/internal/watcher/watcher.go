@@ -32,6 +32,7 @@ type FileEvent struct {
 // Watcher monitors one or more local folders with fsnotify and periodic reconciliation.
 type Watcher struct {
 	mu                     sync.Mutex
+	fsw                    *fsnotify.Watcher
 	folders                map[string]bool
 	ignoredPaths           map[string]time.Time
 	reconcileInterval      time.Duration
@@ -77,7 +78,7 @@ func (w *Watcher) isIgnored(path string) bool {
 	return true
 }
 
-// AddFolder registers a folder for monitoring.
+// AddFolder registers a folder for monitoring and attaches it to the live fsnotify watcher if running.
 func (w *Watcher) AddFolder(folder string) error {
 	clean := filepath.Clean(folder)
 	info, err := os.Lstat(clean)
@@ -89,7 +90,15 @@ func (w *Watcher) AddFolder(folder string) error {
 	}
 	w.mu.Lock()
 	w.folders[clean] = true
+	fsw := w.fsw
 	w.mu.Unlock()
+
+	if fsw != nil {
+		if err := fsw.Add(clean); err != nil {
+			return err
+		}
+		go w.reconcileDir(context.Background(), clean)
+	}
 	return nil
 }
 
@@ -102,6 +111,7 @@ func (w *Watcher) Start(ctx context.Context) error {
 	defer fsw.Close()
 
 	w.mu.Lock()
+	w.fsw = fsw
 	for folder := range w.folders {
 		_ = fsw.Add(folder)
 	}
@@ -140,17 +150,21 @@ func (w *Watcher) ReconcileAll(ctx context.Context) {
 	w.mu.Unlock()
 
 	for _, dir := range dirs {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
+		w.reconcileDir(ctx, dir)
+	}
+}
+
+func (w *Watcher) reconcileDir(ctx context.Context, dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
 			continue
 		}
-		for _, entry := range entries {
-			if entry.IsDir() {
-				continue
-			}
-			full := filepath.Join(dir, entry.Name())
-			w.handleCandidate(ctx, full)
-		}
+		full := filepath.Join(dir, entry.Name())
+		w.handleCandidate(ctx, full)
 	}
 }
 

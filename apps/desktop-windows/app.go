@@ -74,6 +74,10 @@ func NewApp() (*App, error) {
 
 func (a *App) Startup(ctx context.Context) {
 	a.ctx = ctx
+	// Reload previously configured monitored folder(s) from SQLite on startup
+	if savedFolder, err := a.localDB.GetSetting("monitored_folder_primary"); err == nil && savedFolder != "" {
+		_ = a.watcher.AddFolder(savedFolder)
+	}
 	go func() {
 		_ = a.watcher.Start(ctx)
 	}()
