@@ -48,7 +48,7 @@
   let autoPublish = $state(false);
   let autoStartWindows = $state(true);
   let timezone = $state('Asia/Kolkata');
-  let publishTime = $state('18:00');
+  let publishTime = $state('live');
   let sameDateInterval = $state(3);
   let searchQuery = $state('');
   let stateFilter = $state('ALL');
@@ -496,7 +496,7 @@
       <header class="page-header"><h2>Application Settings</h2></header>
       <section class="panel settings-form">
         <label>Timezone <input type="text" bind:value={timezone} /></label>
-        <label>Default Publish Time (24h) <input type="text" bind:value={publishTime} /></label>
+        <label>Default Publish Time ("live" or 24h HH:MM) <input type="text" bind:value={publishTime} /></label>
         <label>Same-Date Interval (minutes, min 2) <input type="number" min="2" bind:value={sameDateInterval} /></label>
         <label class="toggle">
           <input type="checkbox" bind:checked={autoStartWindows} />

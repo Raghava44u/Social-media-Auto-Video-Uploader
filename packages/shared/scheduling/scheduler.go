@@ -90,19 +90,39 @@ func ParseFilenameSchedule(filename, timezone, publishTimeHHMM string, nowUTC ti
 		return nil, fmt.Errorf("invalid timezone %q: %w", timezone, err)
 	}
 
-	hour, minute, err := parseHHMM(publishTimeHHMM)
-	if err != nil {
-		return nil, err
-	}
+	nowLocal := nowUTC.In(loc)
+	isSameDay := yearVal == nowLocal.Year() && monthInt == int(nowLocal.Month()) && day == nowLocal.Day()
+	isEarlierCalendarDay := time.Date(yearVal, time.Month(monthInt), day, 0, 0, 0, 0, loc).Before(
+		time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc),
+	)
 
-	// Construct in customer's timezone and verify Go didn't normalize an invalid date (e.g. Feb 31 -> Mar 3).
-	localDT := time.Date(yearVal, time.Month(monthInt), day, hour, minute, 0, 0, loc)
-	if localDT.Year() != yearVal || int(localDT.Month()) != monthInt || localDT.Day() != day {
-		return nil, fmt.Errorf("non-existent calendar date %02d_%02d_%04d", day, monthInt, yearVal)
+	var localDT time.Time
+	if strings.EqualFold(strings.TrimSpace(publishTimeHHMM), "live") {
+		if isEarlierCalendarDay {
+			localDT = time.Date(yearVal, time.Month(monthInt), day, nowLocal.Hour(), nowLocal.Minute(), 0, 0, loc)
+		} else if isSameDay {
+			localDT = nowLocal.Add(1 * time.Minute)
+		} else {
+			localDT = time.Date(yearVal, time.Month(monthInt), day, nowLocal.Hour(), nowLocal.Minute(), 0, 0, loc)
+		}
+	} else {
+		hour, minute, err := parseHHMM(publishTimeHHMM)
+		if err != nil {
+			return nil, err
+		}
+		// Construct in customer's timezone and verify Go didn't normalize an invalid date (e.g. Feb 31 -> Mar 3).
+		localDT = time.Date(yearVal, time.Month(monthInt), day, hour, minute, 0, 0, loc)
+		if localDT.Year() != yearVal || int(localDT.Month()) != monthInt || localDT.Day() != day {
+			return nil, fmt.Errorf("non-existent calendar date %02d_%02d_%04d", day, monthInt, yearVal)
+		}
+		// If the video is for today and the configured time already passed, use live current time instead of rejecting.
+		if isSameDay && localDT.Before(nowLocal) {
+			localDT = nowLocal.Add(1 * time.Minute)
+		}
 	}
 
 	scheduledUTC := localDT.UTC()
-	isPast := scheduledUTC.Before(nowUTC)
+	isPast := isEarlierCalendarDay
 
 	return &ParsedSchedule{
 		Year:           yearVal,

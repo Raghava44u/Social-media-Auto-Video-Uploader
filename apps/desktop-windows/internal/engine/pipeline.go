@@ -55,7 +55,7 @@ func NewPipeline(localDB *db.LocalDB, w *watcher.Watcher, tr *whisper.Transcribe
 		Uploader:     up,
 		Emit:         emit,
 		Timezone:     "Asia/Kolkata",
-		PublishTime:  "18:00",
+		PublishTime:  "live",
 		IntervalMins: 3,
 	}
 }

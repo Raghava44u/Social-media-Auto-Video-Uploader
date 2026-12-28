@@ -17,6 +17,7 @@ func TestParseFilenameSchedule(t *testing.T) {
 		wantDate   string
 	}{
 		{"valid_short_year", "29_12_26.mp4", false, false, 0, "29_12_2026"},
+		{"valid_today_uses_live_time", "28_12_26.mp4", false, false, 0, "28_12_2026"},
 		{"valid_numbered", "29_12_26_2.mp4", false, false, 2, "29_12_2026"},
 		{"valid_four_digit_year", "29_12_2026.mp4", false, false, 0, "29_12_2026"},
 		{"past_date", "01_12_26.mp4", false, true, 0, "01_12_2026"},
