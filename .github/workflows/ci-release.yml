@@ -1,0 +1,97 @@
+name: CI & Windows Installer Build
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go-tests:
+    name: Go Unit & Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run Backend & Integration Tests
+        run: |
+          cd backend && go test -v -race ./...
+          cd ../integrations && go test -v ./...
+          cd ../apps/desktop-windows && go test -v ./...
+
+  frontend-builds:
+    name: Svelte & SvelteKit Build Validation
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app:
+          - apps/desktop-windows/frontend
+          - apps/website
+          - apps/customer-portal
+          - apps/super-admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & Build ${{ matrix.app }}
+        run: |
+          cd ${{ matrix.app }}
+          npm install
+          npm run build
+
+  security-scan:
+    name: Secret & Vulnerability Scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  windows-installer:
+    name: Build Windows x64 App & NSIS Installer
+    needs: [go-tests, frontend-builds]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Desktop Frontend
+        run: |
+          cd apps/desktop-windows/frontend
+          npm install
+          npm run build
+      - name: Build Windows x64 Executable
+        run: |
+          cd apps/desktop-windows
+          New-Item -ItemType Directory -Force -Path build/bin
+          $env:GOOS="windows"
+          $env:GOARCH="amd64"
+          go build -ldflags="-s -w" -o build/bin/SocialMediaAutoVideoUploader.exe .
+      - name: Build NSIS Installer & Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          makensis installer/installer.nsi
+          $hash = (Get-FileHash installer/Social-Media-Auto-Video-Uploader-Setup-x64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Social-Media-Auto-Video-Uploader-Setup-x64.exe" | Out-File -Encoding ascii installer/SHA256SUMS.txt
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-installer
+          path: |
+            installer/Social-Media-Auto-Video-Uploader-Setup-x64.exe
+            installer/SHA256SUMS.txt
+            CHANGELOG.md
