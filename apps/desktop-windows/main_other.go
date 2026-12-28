@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -8,7 +10,6 @@ import (
 	"syscall"
 )
 
-// main boots the Windows desktop application engine (Wails v2 runtime binds App methods in Windows builds).
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)

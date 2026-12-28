@@ -83,7 +83,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path build/bin
           $env:GOOS="windows"
           $env:GOARCH="amd64"
-          go build -ldflags="-s -w" -o build/bin/SocialMediaAutoVideoUploader.exe .
+          go build -tags desktop,production -ldflags="-s -w -H=windowsgui" -o build/bin/SocialMediaAutoVideoUploader.exe .
       - name: Stage FFmpeg & FFprobe for Windows Installer
         shell: pwsh
         run: |
