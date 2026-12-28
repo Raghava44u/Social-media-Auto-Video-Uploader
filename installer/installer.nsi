@@ -30,10 +30,12 @@ Section "MainApplication" SecMain
   File "..\apps\desktop-windows\build\bin\${APP_EXE}"
 
   ; Optional bundled FFmpeg / FFprobe binaries if staged in installer\bin
-  IfFileExists "bin\ffmpeg.exe" 0 +2
+  !if /fileexists "bin\ffmpeg.exe"
     File "bin\ffmpeg.exe"
-  IfFileExists "bin\ffprobe.exe" 0 +2
+  !endif
+  !if /fileexists "bin\ffprobe.exe"
     File "bin\ffprobe.exe"
+  !endif
 
   ; Preserve customer AppData directory across upgrades
   CreateDirectory "$APPDATA\SocialMediaAutoVideoUploader"
