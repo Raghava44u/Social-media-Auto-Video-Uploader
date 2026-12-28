@@ -178,16 +178,24 @@ func (a *App) authRequest(backendURL, path string, payload map[string]string) (s
 }
 
 // ConnectPlatformOAuth fetches the official OAuth URL with requested permissions and opens the browser.
+// If no account session exists yet, it automatically attempts to start a local guest session so users
+// can sync YouTube right away without creating an account first.
 func (a *App) ConnectPlatformOAuth(platform string) (map[string]interface{}, error) {
-	tok, err := credentials.LoadSecret(a.appDataDir, "session_token")
-	if err != nil || tok == "" {
-		return nil, fmt.Errorf("please sign in on the Account / Sign In page first before connecting %s", platform)
-	}
 	base, _ := a.localDB.GetSetting("backend_url")
 	if base == "" {
 		base = "http://localhost:8080"
 	}
-	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/oauth/"+platform+"/start", nil)
+	base = strings.TrimRight(base, "/")
+
+	tok, _ := credentials.LoadSecret(a.appDataDir, "session_token")
+	if tok == "" {
+		var err error
+		tok, err = a.authRequest(base, "/api/v1/auth/local-session", map[string]string{})
+		if err != nil {
+			return nil, fmt.Errorf("please sign in first or enable local guest mode on backend before connecting %s: %w", platform, err)
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, base+"/api/v1/oauth/"+platform+"/start", nil)
 	if err != nil {
 		return nil, err
 	}

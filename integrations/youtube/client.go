@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -148,6 +149,51 @@ func (c *Client) RefreshAccessToken(ctx context.Context, refreshToken string) (*
 	return &tok, nil
 }
 
+// ChannelInfo holds basic metadata for the authenticated user's YouTube channel.
+type ChannelInfo struct {
+	ID    string
+	Title string
+}
+
+// GetMyChannel fetches the authenticated user's YouTube channel ID and title.
+func (c *Client) GetMyChannel(ctx context.Context, accessToken string) (*ChannelInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, YouTubeChannelsURL+"?part=snippet&mine=true", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("youtube channels lookup failed status=%d body=%s", resp.StatusCode, string(body))
+	}
+	var parsed struct {
+		Items []struct {
+			ID      string `json:"id"`
+			Snippet struct {
+				Title string `json:"title"`
+			} `json:"snippet"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	if len(parsed.Items) == 0 {
+		return nil, errors.New("no YouTube channel found on this Google account")
+	}
+	return &ChannelInfo{
+		ID:    parsed.Items[0].ID,
+		Title: parsed.Items[0].Snippet.Title,
+	}, nil
+}
+
 // ResumableUploadInit holds the metadata needed to start a YouTube resumable upload session.
 type ResumableUploadInit struct {
 	Title                   string
@@ -158,6 +204,12 @@ type ResumableUploadInit struct {
 	MadeForKids             bool
 	ContainsSyntheticMedia  bool
 	ContentLengthBytes      int64
+}
+
+// UploadedVideo holds the result of a completed YouTube resumable upload.
+type UploadedVideo struct {
+	VideoID string
+	URL     string
 }
 
 // StartResumableUpload initiates a YouTube Data API v3 resumable upload session and returns the upload Location URI.
@@ -219,4 +271,112 @@ func (c *Client) StartResumableUpload(ctx context.Context, accessToken string, i
 		return "", errors.New("youtube resumable init missing Location header")
 	}
 	return loc, nil
+}
+
+// UploadVideoFile uploads a local video file to YouTube using the resumable upload protocol.
+// If publishAtUTC is non-nil and in the future, YouTube schedules the video as private until publishAtUTC.
+// Otherwise privacyStatus (private | unlisted | public) is applied directly.
+func (c *Client) UploadVideoFile(ctx context.Context, accessToken, filePath string, in ResumableUploadInit, privacyStatus string) (*UploadedVideo, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	in.ContentLengthBytes = st.Size()
+
+	if privacyStatus == "" {
+		privacyStatus = "private"
+	}
+	statusObj := map[string]interface{}{
+		"privacyStatus":           privacyStatus,
+		"selfDeclaredMadeForKids": in.MadeForKids,
+	}
+	if in.PublishAtUTC != nil && in.PublishAtUTC.After(time.Now().UTC().Add(2*time.Minute)) {
+		statusObj["privacyStatus"] = "private"
+		statusObj["publishAt"] = in.PublishAtUTC.UTC().Format(time.RFC3339)
+	}
+	if in.ContainsSyntheticMedia {
+		statusObj["containsSyntheticMedia"] = true
+	}
+
+	catID := in.CategoryID
+	if catID == "" {
+		catID = "22"
+	}
+	bodyObj := map[string]interface{}{
+		"snippet": map[string]interface{}{
+			"title":       in.Title,
+			"description": in.Description,
+			"tags":        in.Tags,
+			"categoryId":  catID,
+		},
+		"status": statusObj,
+	}
+	raw, err := json.Marshal(bodyObj)
+	if err != nil {
+		return nil, err
+	}
+
+	initURL := YouTubeUploadURL + "?uploadType=resumable&part=snippet,status"
+	initReq, err := http.NewRequestWithContext(ctx, http.MethodPost, initURL, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	initReq.Header.Set("Authorization", "Bearer "+accessToken)
+	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	initReq.Header.Set("X-Upload-Content-Type", "video/mp4")
+	initReq.Header.Set("X-Upload-Content-Length", fmt.Sprintf("%d", st.Size()))
+
+	initResp, err := c.HTTPClient.Do(initReq)
+	if err != nil {
+		return nil, err
+	}
+	defer initResp.Body.Close()
+	if initResp.StatusCode >= 400 {
+		errBody, _ := io.ReadAll(io.LimitReader(initResp.Body, 1<<20))
+		return nil, fmt.Errorf("youtube upload init failed status=%d body=%s", initResp.StatusCode, string(errBody))
+	}
+	uploadLoc := initResp.Header.Get("Location")
+	if uploadLoc == "" {
+		return nil, errors.New("youtube upload init missing Location header")
+	}
+
+	// Upload bytes with no short client timeout for larger video files.
+	uploadClient := &http.Client{Timeout: 30 * time.Minute}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadLoc, f)
+	if err != nil {
+		return nil, err
+	}
+	putReq.ContentLength = st.Size()
+	putReq.Header.Set("Content-Type", "video/mp4")
+	putResp, err := uploadClient.Do(putReq)
+	if err != nil {
+		return nil, err
+	}
+	defer putResp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(putResp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if putResp.StatusCode >= 400 {
+		return nil, fmt.Errorf("youtube upload failed status=%d body=%s", putResp.StatusCode, string(respBody))
+	}
+	var res struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(respBody, &res); err != nil {
+		return nil, err
+	}
+	if res.ID == "" {
+		return nil, errors.New("youtube upload response missing video id")
+	}
+	return &UploadedVideo{
+		VideoID: res.ID,
+		URL:     "https://www.youtube.com/watch?v=" + res.ID,
+	}, nil
 }

@@ -1,14 +1,25 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +28,7 @@ import (
 	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/models"
 	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/ratelimit"
 	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/realtime"
+	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/scheduling"
 	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/security"
 	"github.com/raghava44u/social-media-auto-video-uploader/backend/internal/store"
 	"github.com/raghava44u/social-media-auto-video-uploader/integrations/instagram"
@@ -24,6 +36,25 @@ import (
 	"github.com/raghava44u/social-media-auto-video-uploader/integrations/razorpay"
 	"github.com/raghava44u/social-media-auto-video-uploader/integrations/youtube"
 )
+
+type pendingOAuthState struct {
+	tenantID     string
+	codeVerifier string
+	expiresAt    time.Time
+}
+
+type storedYouTubeToken struct {
+	accessTokenEnc  string
+	refreshTokenEnc string
+	expiresAt       time.Time
+}
+
+type watchedFolderConfig struct {
+	FolderPath    string `json:"folder_path"`
+	PrivacyStatus string `json:"privacy_status"`
+	Timezone      string `json:"timezone"`
+	AutoEnabled   bool   `json:"auto_enabled"`
+}
 
 // Server wires together all backend dependencies and HTTP routes.
 type Server struct {
@@ -35,6 +66,13 @@ type Server struct {
 	YouTube   *youtube.Client
 	Instagram *instagram.Client
 	Razorpay  *razorpay.Client
+
+	oauthMu        sync.Mutex
+	oauthStates    map[string]pendingOAuthState
+	ytTokens       map[string]storedYouTubeToken
+	watchedFolders map[string]watchedFolderConfig
+	inFlightFiles  map[string]bool
+	lastUploadAt   map[string]time.Time
 }
 
 // NewRouter builds the Gin engine with all middleware and v1 routes.
@@ -63,6 +101,7 @@ func NewRouter(s *Server) *gin.Engine {
 	auth := v1.Group("/auth")
 	auth.POST("/register", s.handleRegister)
 	auth.POST("/login", s.handleLogin)
+	auth.POST("/local-session", s.handleLocalSession)
 	auth.POST("/admin/bootstrap", s.handleAdminBootstrap)
 
 	// Razorpay webhook (signature-verified, idempotent)
@@ -105,6 +144,11 @@ func NewRouter(s *Server) *gin.Engine {
 			tenant.POST("/accounts/connect-demo", s.handleConnectDemoAccount)
 			tenant.DELETE("/accounts/:accountId", s.handleDisconnectAccount)
 
+			tenant.POST("/local-folder/scan", s.handleScanLocalFolder)
+			tenant.POST("/local-folder/upload", s.handleUploadLocalFolderVideo)
+			tenant.GET("/local-folder/watch", s.handleGetWatchedFolder)
+			tenant.POST("/local-folder/watch", s.handleSetWatchedFolder)
+
 			tenant.GET("/billing/subscription", s.handleGetSubscription)
 			tenant.GET("/billing/payments", s.handleListPayments)
 			tenant.POST("/billing/checkout", s.handleBillingCheckout)
@@ -139,8 +183,10 @@ func (s *Server) handleHealth(c *gin.Context) {
 
 func (s *Server) handlePublicConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
-		"payments_enabled":    s.Cfg.PaymentsEnabled,
-		"github_releases_url": "https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest",
+		"payments_enabled":         s.Cfg.PaymentsEnabled,
+		"allow_guest_mode":         s.Cfg.AllowGuestMode,
+		"youtube_oauth_configured": s.YouTube.IsConfigured(),
+		"github_releases_url":      "https://github.com/Raghava44u/Social-media-Auto-Video-Uploader/releases/latest",
 	})
 }
 
@@ -245,6 +291,52 @@ func (s *Server) handleLogin(c *gin.Context) {
 		"tenant_id":    tid,
 		"role":         role,
 		"mfa_verified": mfaVerified,
+	})
+}
+
+func (s *Server) handleLocalSession(c *gin.Context) {
+	if !s.Cfg.AllowGuestMode {
+		c.JSON(http.StatusForbidden, gin.H{"error": "guest/local mode is disabled; please sign in"})
+		return
+	}
+	const localEmail = "local@autouploader.local"
+	user, tid, role, err := s.Store.GetUserByEmail(c.Request.Context(), localEmail)
+	if err != nil {
+		randPass, _ := security.RandomTokenHex(24)
+		hash, hashErr := security.HashPassword(randPass)
+		if hashErr != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": hashErr.Error()})
+			return
+		}
+		var tenant *models.Tenant
+		user, tenant, err = s.Store.CreateCustomerAndTenant(c.Request.Context(), localEmail, "Local Workspace", hash, "Local YouTube Workspace")
+		if err != nil && !errors.Is(err, store.ErrDuplicate) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, store.ErrDuplicate) {
+			user, tid, role, err = s.Store.GetUserByEmail(c.Request.Context(), localEmail)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+		} else {
+			tid = tenant.ID
+			role = "customer"
+		}
+	}
+	tok, err := security.GenerateAccessToken(user.ID, tid, role, false, s.Cfg.SessionSecret, s.Cfg.JWTIssuer, 24*time.Hour)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	_ = s.Store.AddAuditLog(c.Request.Context(), tid, user.ID, "user.local_session", "user", user.ID, c.ClientIP())
+	c.JSON(http.StatusOK, gin.H{
+		"access_token": tok,
+		"user":         user,
+		"tenant_id":    tid,
+		"role":         role,
+		"guest_mode":   true,
 	})
 }
 
@@ -644,9 +736,33 @@ func (s *Server) handleAIAnalyze(c *gin.Context) {
 	})
 }
 
+func (s *Server) portalBaseURL() string {
+	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("CUSTOMER_PORTAL_URL")), "/"); v != "" {
+		return v
+	}
+	return "http://localhost:5174"
+}
+
 func (s *Server) handleYouTubeOAuthStart(c *gin.Context) {
 	state, _ := security.RandomTokenHex(16)
 	verifier, _ := security.RandomTokenHex(32)
+	s.oauthMu.Lock()
+	if s.oauthStates == nil {
+		s.oauthStates = make(map[string]pendingOAuthState)
+	}
+	now := time.Now().UTC()
+	for k, v := range s.oauthStates {
+		if now.After(v.expiresAt) {
+			delete(s.oauthStates, k)
+		}
+	}
+	s.oauthStates[state] = pendingOAuthState{
+		tenantID:     c.GetString(ctxTenantID),
+		codeVerifier: verifier,
+		expiresAt:    now.Add(15 * time.Minute),
+	}
+	s.oauthMu.Unlock()
+
 	c.JSON(http.StatusOK, gin.H{
 		"platform":              "youtube",
 		"configured":            s.YouTube.IsConfigured(),
@@ -661,17 +777,632 @@ func (s *Server) handleYouTubeOAuthStart(c *gin.Context) {
 }
 
 func (s *Server) handleYouTubeOAuthCallback(c *gin.Context) {
-	code := c.Query("code")
-	state := c.Query("state")
-	if code == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing authorization code"})
+	portalURL := s.portalBaseURL()
+	if oauthErr := c.Query("error"); oauthErr != "" {
+		c.Redirect(http.StatusFound, portalURL+"/?youtube_error="+url.QueryEscape("Google Sign-In was cancelled or denied: "+oauthErr))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"platform": "youtube",
-		"status":   "authorization_code_received",
-		"state":    state,
+	code := c.Query("code")
+	state := c.Query("state")
+	if code == "" || state == "" {
+		c.Redirect(http.StatusFound, portalURL+"/?youtube_error="+url.QueryEscape("Missing authorization code or state from Google."))
+		return
+	}
+
+	s.oauthMu.Lock()
+	ps, ok := s.oauthStates[state]
+	if ok {
+		delete(s.oauthStates, state)
+	}
+	s.oauthMu.Unlock()
+
+	if !ok || time.Now().UTC().After(ps.expiresAt) {
+		c.Redirect(http.StatusFound, portalURL+"/?youtube_error="+url.QueryEscape("Your Google Sign-In session expired. Please click Sign in with Google again."))
+		return
+	}
+
+	tok, err := s.YouTube.ExchangeCode(c.Request.Context(), code, ps.codeVerifier)
+	if err != nil {
+		c.Redirect(http.StatusFound, portalURL+"/?youtube_error="+url.QueryEscape("Failed to complete Google token exchange: "+err.Error()))
+		return
+	}
+
+	externalID := "yt-" + ps.tenantID
+	displayName := "Connected YouTube Channel"
+	if ch, chErr := s.YouTube.GetMyChannel(c.Request.Context(), tok.AccessToken); chErr == nil && ch != nil {
+		externalID = ch.ID
+		if ch.Title != "" {
+			displayName = ch.Title
+		}
+	}
+
+	acc, err := s.Store.UpsertConnectedAccount(c.Request.Context(), models.ConnectedAccount{
+		TenantID:    ps.tenantID,
+		Platform:    "youtube",
+		ExternalID:  externalID,
+		DisplayName: displayName,
+		AccountType: "CHANNEL",
+		Status:      "connected",
 	})
+	if err != nil {
+		c.Redirect(http.StatusFound, portalURL+"/?youtube_error="+url.QueryEscape("Failed to save connected YouTube channel: "+err.Error()))
+		return
+	}
+
+	s.oauthMu.Lock()
+	if s.ytTokens == nil {
+		s.ytTokens = make(map[string]storedYouTubeToken)
+	}
+	accessEnc, _ := security.EncryptSecret(tok.AccessToken, s.Cfg.TokenEncryptionKey)
+	refreshEnc := ""
+	if tok.RefreshToken != "" {
+		refreshEnc, _ = security.EncryptSecret(tok.RefreshToken, s.Cfg.TokenEncryptionKey)
+	}
+	expiry := time.Now().UTC().Add(time.Duration(tok.ExpiresIn) * time.Second)
+	if tok.ExpiresIn <= 0 {
+		expiry = time.Now().UTC().Add(50 * time.Minute)
+	}
+	s.ytTokens[ps.tenantID] = storedYouTubeToken{
+		accessTokenEnc:  accessEnc,
+		refreshTokenEnc: refreshEnc,
+		expiresAt:       expiry,
+	}
+	s.oauthMu.Unlock()
+
+	s.Hub.Publish(ps.tenantID, "account.connected", acc)
+	c.Redirect(http.StatusFound, portalURL+"/?youtube=connected&channel="+url.QueryEscape(displayName))
+}
+
+func (s *Server) getValidYouTubeToken(ctx context.Context, tenantID string) (string, error) {
+	s.oauthMu.Lock()
+	entry, ok := s.ytTokens[tenantID]
+	s.oauthMu.Unlock()
+	if !ok || entry.accessTokenEnc == "" {
+		return "", errors.New("YouTube account is not connected yet. Click Sign in with Google to Sync YouTube first.")
+	}
+	accessTok, err := security.DecryptSecret(entry.accessTokenEnc, s.Cfg.TokenEncryptionKey)
+	if err != nil {
+		return "", err
+	}
+	if time.Now().UTC().Before(entry.expiresAt.Add(-2 * time.Minute)) {
+		return accessTok, nil
+	}
+	if entry.refreshTokenEnc == "" {
+		return accessTok, nil
+	}
+	refreshTok, err := security.DecryptSecret(entry.refreshTokenEnc, s.Cfg.TokenEncryptionKey)
+	if err != nil {
+		return accessTok, nil
+	}
+	newTok, err := s.YouTube.RefreshAccessToken(ctx, refreshTok)
+	if err != nil {
+		return "", fmt.Errorf("failed to refresh YouTube token (please reconnect Google): %w", err)
+	}
+	newEnc, _ := security.EncryptSecret(newTok.AccessToken, s.Cfg.TokenEncryptionKey)
+	s.oauthMu.Lock()
+	entry.accessTokenEnc = newEnc
+	entry.expiresAt = time.Now().UTC().Add(time.Duration(newTok.ExpiresIn) * time.Second)
+	s.ytTokens[tenantID] = entry
+	s.oauthMu.Unlock()
+	return newTok.AccessToken, nil
+}
+
+func isVideoFile(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi":
+		return true
+	default:
+		return false
+	}
+}
+
+func classifyFileDate(filename, tz string, nowUTC time.Time) (category string, normalizedDate string, scheduledUTC time.Time, err error) {
+	loc, lErr := time.LoadLocation(tz)
+	if lErr != nil {
+		loc = time.FixedZone("IST", 5*3600+30*60)
+	}
+	nowLocal := nowUTC.In(loc)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+
+	// Parse calendar date using default 09:00 local time for future scheduled dates.
+	parsed, pErr := scheduling.ParseFilenameSchedule(filename, tz, "09:00", nowUTC)
+	if pErr != nil {
+		return "invalid_name", "", time.Time{}, pErr
+	}
+	fileDayStart := time.Date(parsed.Year, parsed.Month, parsed.Day, 0, 0, 0, 0, loc)
+
+	switch {
+	case fileDayStart.Before(todayStart):
+		return "past_date", parsed.NormalizedDate, time.Time{}, nil
+	case fileDayStart.Equal(todayStart):
+		return "upload_today", parsed.NormalizedDate, nowUTC, nil
+	default:
+		// Future date: space multiple videos on the same date by 3 minutes
+		sched := parsed.ScheduledUTC
+		if parsed.SequenceIndex > 0 {
+			sched = sched.Add(time.Duration(parsed.SequenceIndex*3) * time.Minute)
+		}
+		return "schedule_future", parsed.NormalizedDate, sched, nil
+	}
+}
+
+func (s *Server) handleScanLocalFolder(c *gin.Context) {
+	var req struct {
+		FolderPath string `json:"folder_path" binding:"required"`
+		Timezone   string `json:"timezone"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	folder := strings.Trim(strings.TrimSpace(req.FolderPath), `"`)
+	info, err := os.Stat(folder)
+	if err != nil || !info.IsDir() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Folder not found: %s", folder)})
+		return
+	}
+	tz := strings.TrimSpace(req.Timezone)
+	if tz == "" {
+		tz = "Asia/Kolkata"
+	}
+
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	type scannedItem struct {
+		Filename       string `json:"filename"`
+		FullPath       string `json:"full_path"`
+		SizeBytes      int64  `json:"size_bytes"`
+		Status         string `json:"status"` // upload_today | schedule_future | past_date | already_uploaded | invalid_name
+		NormalizedDate string `json:"normalized_date,omitempty"`
+		ScheduledUTC   string `json:"scheduled_utc,omitempty"`
+		IsPastDate     bool   `json:"is_past_date"`
+		Reason         string `json:"reason,omitempty"`
+	}
+
+	nowUTC := time.Now().UTC()
+	items := make([]scannedItem, 0)
+	for _, ent := range entries {
+		if ent.IsDir() || !isVideoFile(ent.Name()) {
+			continue
+		}
+		fi, err := ent.Info()
+		if err != nil {
+			continue
+		}
+		item := scannedItem{
+			Filename:  ent.Name(),
+			FullPath:  filepath.Join(folder, ent.Name()),
+			SizeBytes: fi.Size(),
+		}
+		if scheduling.HasTerminalStatusSuffix(ent.Name()) {
+			item.Status = "already_uploaded"
+			item.Reason = "Already uploaded/scheduled"
+			items = append(items, item)
+			continue
+		}
+		cat, normDate, schedUTC, cErr := classifyFileDate(ent.Name(), tz, nowUTC)
+		if cErr != nil {
+			item.Status = "invalid_name"
+			item.Reason = cErr.Error()
+			items = append(items, item)
+			continue
+		}
+		item.Status = cat
+		item.NormalizedDate = normDate
+		switch cat {
+		case "upload_today":
+			item.Reason = "Today's video — will upload right away"
+			item.ScheduledUTC = nowUTC.Format(time.RFC3339)
+		case "schedule_future":
+			item.Reason = "Future date — will schedule automatically on YouTube"
+			item.ScheduledUTC = schedUTC.Format(time.RFC3339)
+		case "past_date":
+			item.IsPastDate = true
+			item.Reason = "Previous date — held for review on dashboard"
+		}
+		items = append(items, item)
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"folder_path": folder,
+		"timezone":    tz,
+		"items":       items,
+	})
+}
+
+func (s *Server) analyzeLocalVideo(ctx context.Context, fullPath, folder string, sizeBytes int64) (*openai.MetadataResponse, string) {
+	duration := 0.0
+	var framesB64 []string
+	sourceNote := "filename and folder context"
+
+	if ffprobeBin, err := exec.LookPath("ffprobe"); err == nil {
+		cmd := exec.CommandContext(ctx, ffprobeBin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fullPath)
+		if out, cErr := cmd.Output(); cErr == nil {
+			if d, pErr := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); pErr == nil {
+				duration = d
+			}
+		}
+	}
+
+	if ffmpegBin, err := exec.LookPath("ffmpeg"); err == nil && duration > 0 {
+		tmpDir, tErr := os.MkdirTemp("", "yt-frames-*")
+		if tErr == nil {
+			defer os.RemoveAll(tmpDir)
+			timestamps := []float64{duration * 0.15, duration * 0.5, duration * 0.8}
+			for i, ts := range timestamps {
+				outFile := filepath.Join(tmpDir, fmt.Sprintf("f_%d.jpg", i))
+				cmd := exec.CommandContext(ctx, ffmpegBin, "-y", "-ss", fmt.Sprintf("%.2f", ts), "-i", fullPath, "-frames:v", "1", "-vf", "scale=480:-1", "-q:v", "5", outFile)
+				if cmd.Run() == nil {
+					if raw, rErr := os.ReadFile(outFile); rErr == nil && len(raw) > 0 {
+						framesB64 = append(framesB64, base64.StdEncoding.EncodeToString(raw))
+					}
+				}
+			}
+			if len(framesB64) > 0 {
+				sourceNote = fmt.Sprintf("%d sampled video frames", len(framesB64))
+			}
+		}
+	}
+
+	// Build a helpful context hint from parent folder + filename
+	parentName := filepath.Base(filepath.Dir(folder))
+	folderName := filepath.Base(folder)
+	contextText := fmt.Sprintf("Channel/Folder context: %s / %s. Filename: %s. Size: %.1f MB. Analysis source: %s. Create an engaging, accurate YouTube title, description, 3-5 relevant hashtags, and 5-10 SEO tags matching this context.",
+		parentName, folderName, filepath.Base(fullPath), float64(sizeBytes)/(1024*1024), sourceNote)
+
+	meta, _, err := s.OpenAI.GenerateMetadata(ctx, openai.AnalyzeRequest{
+		Transcript:       contextText,
+		Language:         "en",
+		DurationSeconds:  duration,
+		AspectRatio:      "16:9",
+		SampledFramesB64: framesB64,
+		PreferredTone:    "engaging",
+	})
+	if err != nil || meta == nil {
+		slog.Warn("AI metadata generation failed; using clean fallback", "error", err)
+		base := strings.TrimSuffix(filepath.Base(fullPath), filepath.Ext(fullPath))
+		cleanTopic := strings.ReplaceAll(strings.TrimSpace(parentName), "-", " ")
+		if cleanTopic == "" || cleanTopic == "." {
+			cleanTopic = "New Video"
+		}
+		fb := &openai.MetadataResponse{
+			ContentSummary: fmt.Sprintf("%s video uploaded automatically (%s).", cleanTopic, base),
+			Language:       "en",
+		}
+		fb.YouTube.Title = fmt.Sprintf("%s | %s", cleanTopic, base)
+		fb.YouTube.Description = fmt.Sprintf("Watch our latest %s video! Subscribe for more updates.", cleanTopic)
+		fb.YouTube.Hashtags = []string{"#youtube", "#video"}
+		fb.YouTube.Tags = []string{strings.ToLower(cleanTopic), "youtube", "video"}
+		return fb, "fallback"
+	}
+	return meta, sourceNote
+}
+
+func (s *Server) processLocalVideo(ctx context.Context, tid, folder, baseName, privacy, tz string, forceUpload bool) (map[string]interface{}, int, error) {
+	accessTok, err := s.getValidYouTubeToken(ctx, tid)
+	if err != nil {
+		return nil, http.StatusUnauthorized, err
+	}
+
+	fullPath := filepath.Join(folder, baseName)
+	fi, err := os.Stat(fullPath)
+	if err != nil || fi.IsDir() {
+		return nil, http.StatusBadRequest, fmt.Errorf("Video file not found: %s", fullPath)
+	}
+
+	if tz == "" {
+		tz = "Asia/Kolkata"
+	}
+	if privacy == "" {
+		privacy = "private"
+	}
+	nowUTC := time.Now().UTC()
+	cat, normDate, schedUTC, cErr := classifyFileDate(baseName, tz, nowUTC)
+	if cErr != nil {
+		return nil, http.StatusBadRequest, cErr
+	}
+	if cat == "past_date" && !forceUpload {
+		return nil, http.StatusConflict, fmt.Errorf("Video %s has a previous date (%s). Click Upload Now Anyway to upload it manually.", baseName, normDate)
+	}
+
+	// Prevent concurrent duplicate uploads of the same file
+	s.oauthMu.Lock()
+	if s.inFlightFiles == nil {
+		s.inFlightFiles = make(map[string]bool)
+	}
+	if s.inFlightFiles[fullPath] {
+		s.oauthMu.Unlock()
+		return nil, http.StatusConflict, fmt.Errorf("already processing %s", baseName)
+	}
+	s.inFlightFiles[fullPath] = true
+	s.oauthMu.Unlock()
+	defer func() {
+		s.oauthMu.Lock()
+		delete(s.inFlightFiles, fullPath)
+		s.oauthMu.Unlock()
+	}()
+
+	// 1. Analyze video & generate Title, Description, Hashtags, and Tags via OpenAI
+	aiMeta, analysisSource := s.analyzeLocalVideo(ctx, fullPath, folder, fi.Size())
+	title := strings.TrimSpace(aiMeta.YouTube.Title)
+	if title == "" {
+		title = strings.TrimSuffix(baseName, filepath.Ext(baseName))
+	}
+	if len([]rune(title)) > 95 {
+		title = string([]rune(title)[:95])
+	}
+	desc := strings.TrimSpace(aiMeta.YouTube.Description)
+	if len(aiMeta.YouTube.Hashtags) > 0 {
+		hashLine := strings.Join(aiMeta.YouTube.Hashtags, " ")
+		if !strings.Contains(desc, aiMeta.YouTube.Hashtags[0]) {
+			desc = strings.TrimSpace(desc + "\n\n" + hashLine)
+		}
+	}
+
+	var publishAt *time.Time
+	statusSuffix := "_uploaded"
+	jobState := models.StateUploadAccepted
+	ytStatus := "UPLOADED"
+	if cat == "schedule_future" && schedUTC.After(nowUTC.Add(2*time.Minute)) {
+		t := schedUTC
+		publishAt = &t
+		statusSuffix = "_scheduled"
+		jobState = models.StateScheduled
+		ytStatus = "SCHEDULED"
+	}
+
+	// Compute SHA-256
+	hashBytes := sha256.Sum256([]byte(fullPath + ":" + strconv.FormatInt(fi.Size(), 10)))
+	if f, oErr := os.Open(fullPath); oErr == nil {
+		h := sha256.New()
+		_, _ = io.Copy(h, f)
+		_ = f.Close()
+		copy(hashBytes[:], h.Sum(nil))
+	}
+	shaHex := hex.EncodeToString(hashBytes[:])
+
+	// 2. Upload to YouTube with generated metadata
+	uploaded, err := s.YouTube.UploadVideoFile(ctx, accessTok, fullPath, youtube.ResumableUploadInit{
+		Title:        title,
+		Description:  desc,
+		Tags:         aiMeta.YouTube.Tags,
+		PublishAtUTC: publishAt,
+	}, privacy)
+	if err != nil {
+		return nil, http.StatusBadGateway, err
+	}
+
+	// 3. Rename file with _uploaded or _scheduled suffix
+	renamedName := scheduling.BuildStatusFilename(baseName, statusSuffix)
+	renamedPath := filepath.Join(folder, renamedName)
+	if err := os.Rename(fullPath, renamedPath); err != nil {
+		renamedName = baseName
+	}
+
+	job := models.VideoJobView{
+		ID:                 "job-" + uploaded.VideoID,
+		TenantID:           tid,
+		OriginalFilename:   baseName,
+		CurrentFilename:    renamedName,
+		LocalFolderPath:    folder,
+		FileSizeBytes:      fi.Size(),
+		SHA256Hash:         shaHex,
+		State:              jobState,
+		DetectedAt:         time.Now().UTC(),
+		ScheduledPublishAt: publishAt,
+		UploadProgressPct:  100,
+		YouTubeStatus:      ytStatus,
+		YouTubeURL:         uploaded.URL,
+		InstagramStatus:    "SKIPPED",
+		GeneratedMetadata: models.GeneratedMetadata{
+			ContentSummary: aiMeta.ContentSummary,
+			Language:       aiMeta.Language,
+			YouTube: models.YouTubeMetadata{
+				Title:       title,
+				Description: desc,
+				Hashtags:    aiMeta.YouTube.Hashtags,
+				Tags:        aiMeta.YouTube.Tags,
+			},
+		},
+		ComplianceDecision: models.ComplianceGreen,
+		UpdatedAt:          time.Now().UTC(),
+	}
+	saved, _ := s.Store.SyncVideoJob(ctx, tid, job)
+	s.Hub.Publish(tid, "video.updated", saved)
+
+	return map[string]interface{}{
+		"video_id":        uploaded.VideoID,
+		"youtube_url":     uploaded.URL,
+		"new_name":        renamedName,
+		"status":          ytStatus,
+		"analysis_source": analysisSource,
+		"metadata":        job.GeneratedMetadata.YouTube,
+		"job":             saved,
+	}, http.StatusOK, nil
+}
+
+func (s *Server) handleGetWatchedFolder(c *gin.Context) {
+	tid := c.GetString(ctxTenantID)
+	s.oauthMu.Lock()
+	cfg, ok := s.watchedFolders[tid]
+	s.oauthMu.Unlock()
+	if !ok {
+		c.JSON(http.StatusOK, gin.H{"configured": false})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"configured": true, "watch": cfg})
+}
+
+func (s *Server) handleSetWatchedFolder(c *gin.Context) {
+	var req watchedFolderConfig
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	req.FolderPath = strings.Trim(strings.TrimSpace(req.FolderPath), `"`)
+	info, err := os.Stat(req.FolderPath)
+	if err != nil || !info.IsDir() {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Folder not found: %s", req.FolderPath)})
+		return
+	}
+	if req.Timezone == "" {
+		req.Timezone = "Asia/Kolkata"
+	}
+	if req.PrivacyStatus == "" {
+		req.PrivacyStatus = "private"
+	}
+	// Always enable automatic background watching when a folder is saved
+	req.AutoEnabled = true
+
+	tid := c.GetString(ctxTenantID)
+	s.oauthMu.Lock()
+	if s.watchedFolders == nil {
+		s.watchedFolders = make(map[string]watchedFolderConfig)
+	}
+	s.watchedFolders[tid] = req
+	s.oauthMu.Unlock()
+
+	go s.runAutoWatchPass(context.Background(), tid, req)
+	c.JSON(http.StatusOK, gin.H{"saved": true, "watch": req})
+}
+
+const minGapBetweenUploads = 3 * time.Minute
+
+// StartAutoWatcher periodically checks watched folders and automatically analyzes + uploads/schedules
+// Today and Future DD_MM_YYYY videos in strict date-priority order with a time gap between uploads.
+func (s *Server) StartAutoWatcher(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.oauthMu.Lock()
+			snapshot := make(map[string]watchedFolderConfig, len(s.watchedFolders))
+			for tid, cfg := range s.watchedFolders {
+				if cfg.AutoEnabled {
+					snapshot[tid] = cfg
+				}
+			}
+			s.oauthMu.Unlock()
+			for tid, cfg := range snapshot {
+				s.runAutoWatchPass(ctx, tid, cfg)
+			}
+		}
+	}
+}
+
+func (s *Server) runAutoWatchPass(ctx context.Context, tid string, cfg watchedFolderConfig) {
+	if _, err := s.getValidYouTubeToken(ctx, tid); err != nil {
+		return
+	}
+
+	// Enforce video-to-video cooldown gap between uploads
+	s.oauthMu.Lock()
+	last := s.lastUploadAt[tid]
+	s.oauthMu.Unlock()
+	if !last.IsZero() && time.Since(last) < minGapBetweenUploads {
+		return
+	}
+
+	entries, err := os.ReadDir(cfg.FolderPath)
+	if err != nil {
+		return
+	}
+
+	type candidate struct {
+		name      string
+		category  string
+		sortTime  time.Time
+		seqIndex  int
+		priority  int // 0 = today (highest), 1 = future
+	}
+	nowUTC := time.Now().UTC()
+	var queue []candidate
+	for _, ent := range entries {
+		if ent.IsDir() || !isVideoFile(ent.Name()) || scheduling.HasTerminalStatusSuffix(ent.Name()) {
+			continue
+		}
+		cat, _, schedUTC, cErr := classifyFileDate(ent.Name(), cfg.Timezone, nowUTC)
+		if cErr != nil || (cat != "upload_today" && cat != "schedule_future") {
+			continue
+		}
+		prio := 1
+		if cat == "upload_today" {
+			prio = 0
+		}
+		seq := 0
+		if parsed, pErr := scheduling.ParseFilenameSchedule(ent.Name(), cfg.Timezone, "09:00", nowUTC); pErr == nil {
+			seq = parsed.SequenceIndex
+		}
+		queue = append(queue, candidate{
+			name:     ent.Name(),
+			category: cat,
+			sortTime: schedUTC,
+			seqIndex: seq,
+			priority: prio,
+		})
+	}
+	if len(queue) == 0 {
+		return
+	}
+
+	// Sort: Today first -> Future earliest date first -> sequence index -> filename
+	sort.Slice(queue, func(i, j int) bool {
+		if queue[i].priority != queue[j].priority {
+			return queue[i].priority < queue[j].priority
+		}
+		if !queue[i].sortTime.Equal(queue[j].sortTime) {
+			return queue[i].sortTime.Before(queue[j].sortTime)
+		}
+		if queue[i].seqIndex != queue[j].seqIndex {
+			return queue[i].seqIndex < queue[j].seqIndex
+		}
+		return queue[i].name < queue[j].name
+	})
+
+	// Process ONE highest-priority video per pass, then respect the cooldown gap before the next
+	next := queue[0]
+	slog.Info("auto-watcher processing highest-priority video", "tenant", tid, "file", next.name, "category", next.category, "remaining_in_queue", len(queue)-1)
+	res, _, pErr := s.processLocalVideo(ctx, tid, cfg.FolderPath, next.name, cfg.PrivacyStatus, cfg.Timezone, false)
+	if pErr != nil {
+		slog.Warn("auto-watcher upload failed", "file", next.name, "error", pErr)
+		return
+	}
+	s.oauthMu.Lock()
+	if s.lastUploadAt == nil {
+		s.lastUploadAt = make(map[string]time.Time)
+	}
+	s.lastUploadAt[tid] = time.Now().UTC()
+	s.oauthMu.Unlock()
+	slog.Info("auto-watcher upload completed (waiting cooldown before next video)", "file", next.name, "youtube_url", res["youtube_url"], "cooldown", minGapBetweenUploads.String())
+}
+
+func (s *Server) handleUploadLocalFolderVideo(c *gin.Context) {
+	var req struct {
+		FolderPath    string `json:"folder_path" binding:"required"`
+		Filename      string `json:"filename" binding:"required"`
+		PrivacyStatus string `json:"privacy_status"`
+		Timezone      string `json:"timezone"`
+		ForceUpload   bool   `json:"force_upload"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	folder := strings.Trim(strings.TrimSpace(req.FolderPath), `"`)
+	baseName := filepath.Base(req.Filename)
+	res, status, err := s.processLocalVideo(c.Request.Context(), c.GetString(ctxTenantID), folder, baseName, req.PrivacyStatus, req.Timezone, req.ForceUpload)
+	if err != nil {
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(status, res)
 }
 
 func (s *Server) handleInstagramOAuthStart(c *gin.Context) {

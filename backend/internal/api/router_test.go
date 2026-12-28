@@ -172,3 +172,45 @@ func TestPaymentsDisabledByDefault(t *testing.T) {
 		t.Fatalf("expected 503 when payments disabled, got %d", chk.Code)
 	}
 }
+
+func TestLocalSessionGuestMode(t *testing.T) {
+	// Enabled in development/guest mode: mints a valid token that can hit YouTube OAuth start
+	cfg := config.Load()
+	cfg.AllowGuestMode = true
+	srv := &Server{
+		Cfg:       cfg,
+		Store:     store.NewMemoryStore(),
+		Hub:       realtime.NewHub(),
+		Limiter:   ratelimit.NewLimiter(),
+		OpenAI:    openai.NewClient("", "gpt-4o-mini", "omni-moderation-latest"),
+		YouTube:   youtube.NewClient("", "", ""),
+		Instagram: instagram.NewClient("", "", ""),
+		Razorpay:  razorpay.NewClient("test", "", "", ""),
+	}
+	h := NewRouter(srv)
+
+	rec := doJSON(t, h, http.MethodPost, "/api/v1/auth/local-session", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local-session failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var sess struct {
+		AccessToken string `json:"access_token"`
+		GuestMode   bool   `json:"guest_mode"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &sess)
+	if sess.AccessToken == "" || !sess.GuestMode {
+		t.Fatalf("expected access_token and guest_mode=true, got %+v", sess)
+	}
+
+	ytRec := doJSON(t, h, http.MethodGet, "/api/v1/oauth/youtube/start", sess.AccessToken, nil)
+	if ytRec.Code != http.StatusOK {
+		t.Fatalf("youtube oauth start failed with local session: %d %s", ytRec.Code, ytRec.Body.String())
+	}
+
+	// Disabled guest mode: returns 403 Forbidden
+	cfg.AllowGuestMode = false
+	denied := doJSON(t, h, http.MethodPost, "/api/v1/auth/local-session", "", nil)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when AllowGuestMode=false, got %d", denied.Code)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -36,6 +37,7 @@ func main() {
 	}
 
 	router := api.NewRouter(srv)
+	go srv.StartAutoWatcher(context.Background())
 	addr := ":" + cfg.APIPort
 	slog.Info("starting centralized backend API", "addr", addr, "env", cfg.AppEnv)
 

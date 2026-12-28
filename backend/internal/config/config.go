@@ -29,6 +29,7 @@ type Config struct {
 	MetaRedirectURI          string
 	RazorpayMode             string
 	PaymentsEnabled          bool
+	AllowGuestMode           bool
 	RazorpayKeyID            string
 	RazorpayKeySecret        string
 	RazorpayWebhookSecret    string
@@ -53,8 +54,14 @@ func Load() *Config {
 		}
 	}
 
+	appEnv := getEnv("APP_ENV", "development")
+	allowGuestDefault := "false"
+	if appEnv == "development" {
+		allowGuestDefault = "true"
+	}
+
 	return &Config{
-		AppEnv:                   getEnv("APP_ENV", "development"),
+		AppEnv:                   appEnv,
 		AppBaseURL:               getEnv("APP_BASE_URL", "http://localhost:8080"),
 		APIPort:                  getEnv("API_PORT", "8080"),
 		DatabaseURL:              getEnv("DATABASE_URL", ""),
@@ -74,6 +81,7 @@ func Load() *Config {
 		MetaRedirectURI:          getEnv("META_REDIRECT_URI", "http://localhost:8080/api/v1/oauth/instagram/callback"),
 		RazorpayMode:             getEnv("RAZORPAY_MODE", "test"),
 		PaymentsEnabled:          getEnv("PAYMENTS_ENABLED", "false") == "true",
+		AllowGuestMode:           getEnv("ALLOW_GUEST_MODE", allowGuestDefault) == "true",
 		RazorpayKeyID:            getEnv("RAZORPAY_KEY_ID", ""),
 		RazorpayKeySecret:        getEnv("RAZORPAY_KEY_SECRET", ""),
 		RazorpayWebhookSecret:    getEnv("RAZORPAY_WEBHOOK_SECRET", ""),
