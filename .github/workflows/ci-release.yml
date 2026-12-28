@@ -3,6 +3,7 @@ name: CI & Windows Installer Build
 on:
   push:
     branches: [main, "feature/**"]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
